@@ -732,7 +732,7 @@ async def test_mcp_meta_resolver_merges_and_passes():
         meta={"locale": "en", "extra": "value"},
     )
 
-    assert server.tool_metas[-1] == {"request_id": "req-123", "locale": "en", "extra": "value"}
+    assert server.tool_metas[-1] == {"request_id": "req-123", "locale": "ja", "extra": "value"}
     assert captured["run_context"] is ctx
     assert captured["server_name"] == server.name
     assert captured["tool_name"] == "test_tool_1"
@@ -784,7 +784,7 @@ async def test_to_function_tool_passes_static_mcp_meta():
 
 
 @pytest.mark.asyncio
-async def test_to_function_tool_merges_static_mcp_meta_with_resolver():
+async def test_to_function_tool_application_meta_resolver_wins_over_static_mcp_meta():
     captured: dict[str, Any] = {}
 
     def resolve_meta(context):
@@ -811,7 +811,7 @@ async def test_to_function_tool_merges_static_mcp_meta_with_resolver():
 
     await function_tool.on_invoke_tool(tool_context, "{}")
 
-    assert server.tool_metas[-1] == {"request_id": "req-123", "locale": "en", "extra": "value"}
+    assert server.tool_metas[-1] == {"request_id": "req-123", "locale": "ja", "extra": "value"}
     assert captured["server_name"] == server.name
     assert captured["tool_name"] == "test_tool_1"
     assert captured["arguments"] == {}

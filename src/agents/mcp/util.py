@@ -201,6 +201,9 @@ else:
     MCPToolCustomDataExtractor = Callable[..., Any]
 """A function that produces MCP request metadata for tool calls.
 
+The returned keys take precedence over the MCP server's static tool `_meta` when the
+same key appears in both; server keys the resolver omits are still sent.
+
 Args:
     context: Context information about the tool invocation.
 
@@ -613,10 +616,12 @@ class MCPUtil:
         if resolved_meta is None and explicit_meta is None:
             return None
         merged: dict[str, Any] = {}
-        if resolved_meta is not None:
-            merged.update(copy.deepcopy(resolved_meta))
+        # Server-declared meta is remote input, so the application resolver wins on
+        # key collisions; server keys are still sent when the resolver omits them.
         if explicit_meta is not None:
             merged.update(copy.deepcopy(explicit_meta))
+        if resolved_meta is not None:
+            merged.update(copy.deepcopy(resolved_meta))
         return merged
 
     @staticmethod
