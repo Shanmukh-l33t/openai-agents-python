@@ -2,7 +2,7 @@ import abc
 from dataclasses import dataclass
 from typing import Any, cast, get_args, get_origin
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, RootModel, TypeAdapter
 from typing_extensions import TypedDict
 
 from .exceptions import (
@@ -192,6 +192,15 @@ class AgentOutputSchema(AgentOutputSchemaBase):
 
 
 def _is_subclass_of_base_model_or_dict(t: Any) -> bool:
+    # RootModel subclasses BaseModel, but only an object-backed root is a JSON object.
+    seen: set[type[Any]] = set()
+    while isinstance(t, type) and issubclass(t, RootModel) and t not in seen:
+        seen.add(t)
+        root_field = t.model_fields.get("root")
+        if root_field is None:
+            return False
+        t = root_field.annotation
+
     # If it's a generic alias, 'origin' will be the actual type, e.g. 'list'
     origin = get_origin(t)
     if origin is not None:

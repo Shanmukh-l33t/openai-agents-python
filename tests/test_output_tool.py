@@ -1,8 +1,8 @@
 import json
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, RootModel
 from typing_extensions import TypedDict
 
 from agents import (
@@ -75,6 +75,71 @@ def test_structured_output_list():
     json_str = json.dumps({_WRAPPER_DICT_KEY: ["foo", "bar"]})
     validated = output_schema.validate_json(json_str)
     assert validated == ["foo", "bar"]
+
+
+class Tags(RootModel[list[str]]):
+    pass
+
+
+class Item(BaseModel):
+    name: str
+
+
+class ItemRoot(RootModel[Item]):
+    pass
+
+
+class ClickEvent(BaseModel):
+    kind: Literal["click"]
+    x: int
+
+
+class ViewEvent(BaseModel):
+    kind: Literal["view"]
+    url: str
+
+
+class Event(RootModel[Annotated[ClickEvent | ViewEvent, Field(discriminator="kind")]]):
+    pass
+
+
+def test_structured_output_root_model_list_is_wrapped():
+    for output_type in (RootModel[list[str]], Tags):
+        output_schema = AgentOutputSchema(output_type)
+        assert output_schema._is_wrapped, "Non-object RootModels should be wrapped"
+        assert output_schema.json_schema()["type"] == "object"
+
+        json_str = json.dumps({_WRAPPER_DICT_KEY: ["foo", "bar"]})
+        validated = output_schema.validate_json(json_str)
+        assert validated.root == ["foo", "bar"]
+
+
+def test_structured_output_root_model_scalar_is_wrapped():
+    output_schema = AgentOutputSchema(RootModel[int])
+    assert output_schema._is_wrapped, "Non-object RootModels should be wrapped"
+    assert output_schema.json_schema()["type"] == "object"
+
+    validated = output_schema.validate_json(json.dumps({_WRAPPER_DICT_KEY: 7}))
+    assert validated == RootModel[int](7)
+
+
+def test_structured_output_root_model_discriminated_union_builds_strict_schema():
+    output_schema = AgentOutputSchema(Event)
+    assert output_schema._is_wrapped, "Union RootModels should be wrapped"
+    assert output_schema.json_schema()["type"] == "object"
+
+    json_str = json.dumps({_WRAPPER_DICT_KEY: {"kind": "view", "url": "u"}})
+    validated = output_schema.validate_json(json_str)
+    assert validated == Event(ViewEvent(kind="view", url="u"))
+
+
+def test_structured_output_object_backed_root_model_is_not_wrapped():
+    output_schema = AgentOutputSchema(ItemRoot)
+    assert not output_schema._is_wrapped, "Object-backed RootModels should not be wrapped"
+    assert _WRAPPER_DICT_KEY not in output_schema.json_schema().get("properties", {})
+
+    validated = output_schema.validate_json(json.dumps({"name": "n"}))
+    assert validated == ItemRoot(Item(name="n"))
 
 
 def test_structured_output_literal_name_handles_literal_values():
