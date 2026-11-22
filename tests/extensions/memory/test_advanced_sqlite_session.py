@@ -1754,6 +1754,35 @@ async def test_delete_branch_removes_branch_only_messages():
     session.close()
 
 
+async def test_delete_branch_force_switches_to_empty_main(tmp_path: Path):
+    """Force-deleting the active branch must fall back to a 'main' with no messages."""
+    db_path = str(tmp_path / "history.db")
+    main = AdvancedSQLiteSession(
+        session_id="force_delete_empty_main", db_path=db_path, create_tables=True
+    )
+    branch = AdvancedSQLiteSession(
+        session_id="force_delete_empty_main", db_path=db_path, create_tables=True
+    )
+
+    try:
+        await main.add_items([{"role": "user", "content": "first"}])
+        branch_id = await branch.create_branch_from_turn(1, "alternative")
+        await branch.add_items([{"role": "user", "content": "alternative"}])
+        await main.pop_item()
+
+        await branch.delete_branch(branch_id, force=True)
+
+        assert branch._current_branch_id == "main"
+        assert [item["branch_id"] for item in await branch.list_branches()] == []
+        assert await branch.get_items() == []
+
+        await branch.add_items([{"role": "user", "content": "after delete"}])
+        assert await branch.get_items() == [{"role": "user", "content": "after delete"}]
+    finally:
+        branch.close()
+        main.close()
+
+
 async def test_delete_branch_keeps_messages_still_referenced_by_another_branch():
     """Deleting one branch should keep messages inherited by a surviving branch."""
     session = AdvancedSQLiteSession(
