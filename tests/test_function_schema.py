@@ -597,6 +597,38 @@ def test_variadic_field_constraints_apply_to_each_string():
         fs.params_pydantic_model.model_validate({"names": ["ok", "x"]})
 
 
+def test_variadic_field_descriptions_in_schema() -> None:
+    """A Field description on *args/**kwargs describes the collected container."""
+
+    def func(
+        *items: Annotated[str, Field(min_length=1, description="Items to summarize")],
+        **options: Annotated[int, Field(ge=0, description="Numeric option values")],
+    ) -> str:
+        return ",".join(items) + str(options)
+
+    properties = function_schema(func, strict_json_schema=False).params_json_schema["properties"]
+    assert properties["items"]["description"] == "Items to summarize"
+    assert properties["items"]["items"] == {"type": "string", "minLength": 1}
+    assert properties["options"]["description"] == "Numeric option values"
+    assert properties["options"]["additionalProperties"] == {"type": "integer", "minimum": 0}
+
+
+def test_variadic_without_field_description_has_no_description() -> None:
+    def func(*items: Annotated[str, Field(min_length=1)]) -> str:
+        return ",".join(items)
+
+    properties = function_schema(func).params_json_schema["properties"]
+    assert "description" not in properties["items"]
+
+
+def test_variadic_annotated_string_description_precedes_field_description() -> None:
+    def func(*items: Annotated[str, "Plain description", Field(description="Field")]) -> str:
+        return ",".join(items)
+
+    properties = function_schema(func).params_json_schema["properties"]
+    assert properties["items"]["description"] == "Plain description"
+
+
 def test_variadic_field_constraints_preserve_collection_defaults():
     def func(
         *scores: Annotated[int, Field(default=5, alias="values", ge=0)],

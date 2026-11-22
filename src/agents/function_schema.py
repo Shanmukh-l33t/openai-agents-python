@@ -436,9 +436,11 @@ def function_schema(
         )
         value_ann = ann
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            if field_info_from_annotated is not None and field_info_from_annotated.metadata:
-                # Constraints apply to each value, not the collected container or its defaults.
-                value_ann = Annotated[(ann, *cast(Any, field_info_from_annotated).metadata)]
+            if field_info_from_annotated is not None:
+                field_description = field_description or field_info_from_annotated.description
+                if field_info_from_annotated.metadata:
+                    # Constraints apply to each value, not the collected container or its defaults.
+                    value_ann = Annotated[(ann, *cast(Any, field_info_from_annotated).metadata)]
 
         # Handle different parameter kinds
         if param.kind == param.VAR_POSITIONAL:
