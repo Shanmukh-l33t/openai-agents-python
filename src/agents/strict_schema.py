@@ -102,6 +102,9 @@ class _NodeBudget:
     def __init__(self, limit: int, *, reject_open_objects: bool = False) -> None:
         self.remaining = limit
         self.reject_open_objects = reject_open_objects
+        # `$ref`s currently being inlined on this path, so a recursive reference stops
+        # expanding instead of repeating until the depth guard trips.
+        self.active_refs: set[str] = set()
 
     def spend(self) -> None:
         self.remaining -= 1
@@ -389,22 +392,38 @@ def _ensure_strict_json_schema(
                 f"Expected `$ref: {ref}` to resolve to a dictionary but got {resolved}"
             )
 
-        # Pop the current `$ref` first so that if the resolved schema is itself a `$ref`
-        # (chained refs), we preserve it for the recursive expansion below instead of
-        # silently dropping it.
-        json_schema.pop("$ref")
-        # properties from the json schema take priority over the ones on the `$ref`
-        json_schema.update({**resolved, **json_schema})
-        # Since the schema expanded from `$ref` might not have `additionalProperties: false` applied
-        # we call `_ensure_strict_json_schema` again to fix the inlined schema and ensure it's valid
-        return _ensure_strict_json_schema(
-            json_schema,
-            path=path,
-            root=root,
-            budget=budget,
-            depth=next_depth,
-            inside_nested_resource=inside_nested_resource,
-        )
+        ref_path = _parse_ref_path(ref)
+        if ref in budget.active_refs or path[: len(ref_path)] == ref_path:
+            # A recursive `$ref` cannot be inlined: its target contains this same reference,
+            # so inlining repeats until the depth guard rejects an otherwise valid schema.
+            # Keep the bare `$ref`, which strict mode accepts, and drop the siblings (they are
+            # non-constraining, and a `$ref` with siblings is exactly what strict mode rejects).
+            for key in [key for key in json_schema if key != "$ref"]:
+                json_schema.pop(key)
+        else:
+            # Pop the current `$ref` first so that if the resolved schema is itself a `$ref`
+            # (chained refs), we preserve it for the recursive expansion below instead of
+            # silently dropping it.
+            json_schema.pop("$ref")
+            # Copy the target before inlining: `resolved` is a shared `$defs` entry, and the
+            # normalization below mutates nested dictionaries, which would otherwise rewrite
+            # the definition that every other reference to it sees.
+            # properties from the json schema take priority over the ones on the `$ref`
+            json_schema.update({**_copy_json_schema(resolved), **json_schema})
+            # The expanded schema may lack `additionalProperties: false`, so normalize the
+            # inlined result again to make it a valid strict schema.
+            budget.active_refs.add(ref)
+            try:
+                return _ensure_strict_json_schema(
+                    json_schema,
+                    path=path,
+                    root=root,
+                    budget=budget,
+                    depth=next_depth,
+                    inside_nested_resource=inside_nested_resource,
+                )
+            finally:
+                budget.active_refs.discard(ref)
 
     if budget.reject_open_objects and "$ref" in json_schema:
         raise UserError(_UNVALIDATED_REF_ERROR)
@@ -412,15 +431,22 @@ def _ensure_strict_json_schema(
     return json_schema
 
 
-def resolve_ref(*, root: dict[str, object], ref: str) -> object:
+def _parse_ref_path(ref: str) -> tuple[str, ...]:
+    """Split a `$ref` into the JSON Pointer keys it names, decoded and unescaped."""
     if not ref.startswith("#/"):
         raise ValueError(f"Unexpected $ref format {ref!r}; Does not start with #/")
 
     # Decode the URI fragment before interpreting JSON Pointer separators and escapes.
-    path = unquote(ref[2:], errors="strict").split("/")
+    return tuple(
+        raw_key.replace("~1", "/").replace("~0", "~")
+        for raw_key in unquote(ref[2:], errors="strict").split("/")
+    )
+
+
+def resolve_ref(*, root: dict[str, object], ref: str) -> object:
+    path = _parse_ref_path(ref)
     resolved = root
-    for raw_key in path:
-        key = raw_key.replace("~1", "/").replace("~0", "~")
+    for key in path:
         value = resolved[key]
         assert is_dict(value), (
             f"encountered non-dictionary entry while resolving {ref} - {resolved}"

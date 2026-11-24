@@ -990,3 +990,52 @@ def test_ref_with_anchor_is_still_expanded():
         "$anchor": "value",
         "type": "string",
     }
+
+
+def test_annotated_recursive_ref_is_collapsed_instead_of_expanding_forever():
+    # A recursive `$ref` that carries a non-constraining sibling cannot be inlined: the
+    # referent contains the `$ref` again, so expansion repeats until the depth guard trips.
+    # Pydantic emits exactly this shape for `next: Annotated[Step, Field(description=...)] | None`.
+    schema = {
+        "$defs": {
+            "Step": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "next": {
+                        "anyOf": [
+                            {"$ref": "#/$defs/Step", "description": "next step"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": ["name"],
+            }
+        },
+        "type": "object",
+        "properties": {"root": {"$ref": "#/$defs/Step", "description": "root step"}},
+    }
+
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"]["root"]["type"] == "object"
+    assert result["properties"]["root"]["description"] == "root step"
+    recursive_branch = result["$defs"]["Step"]["properties"]["next"]["anyOf"][0]
+    assert recursive_branch == {"$ref": "#/$defs/Step"}
+
+
+def test_annotated_recursive_ref_survives_pydantic_model() -> None:
+    from typing import Annotated
+
+    from pydantic import BaseModel, Field
+
+    class Step(BaseModel):
+        name: str
+        next: Annotated["Step", Field(description="next step")] | None = None
+
+    Step.model_rebuild()
+
+    result = ensure_strict_json_schema(Step.model_json_schema())
+
+    assert result["type"] == "object"
+    assert result["properties"]["next"]["anyOf"][0] == {"$ref": "#/$defs/Step"}
