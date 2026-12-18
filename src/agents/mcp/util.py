@@ -345,6 +345,89 @@ class _DiscoveredToolMeta(dict[str, Any]):
     """Discovery defaults forwarded through the public invocation hook."""
 
 
+def _property_allows_null(prop: dict[str, Any]) -> bool | None:
+    """Return whether a property schema accepts null, or None without a `type` keyword."""
+    typ = prop.get("type")
+    if isinstance(typ, list):
+        return "null" in typ
+    if isinstance(typ, str):
+        return typ == "null"
+    return None
+
+
+def _make_optional_properties_nullable(schema: dict[str, Any]) -> None:
+    """Wrap optional properties whose schema rejects null in a nullable anyOf."""
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        required = schema.get("required")
+        required_keys = set(required) if isinstance(required, list) else set()
+        for key, prop in properties.items():
+            if not isinstance(prop, dict):
+                continue
+            if key not in required_keys and _property_allows_null(prop) is False:
+                description = prop.pop("description", None)
+                wrapper: dict[str, Any] = {"anyOf": [prop, {"type": "null"}]}
+                if description is not None:
+                    wrapper["description"] = description
+                properties[key] = wrapper
+            _make_optional_properties_nullable(prop)
+    items = schema.get("items")
+    if isinstance(items, dict):
+        _make_optional_properties_nullable(items)
+    elif isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                _make_optional_properties_nullable(item)
+
+
+def _strip_optional_nulls(schema: dict[str, Any], value: Any) -> bool:
+    """Remove synthetic nulls for optional properties whose schema rejects null.
+
+    Returns whether anything was removed.
+    """
+    changed = False
+    if isinstance(value, dict):
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            return False
+        required = schema.get("required")
+        required_keys = set(required) if isinstance(required, list) else set()
+        for key in list(value):
+            prop = properties.get(key)
+            if not isinstance(prop, dict):
+                continue
+            if (
+                key not in required_keys
+                and value[key] is None
+                and _property_allows_null(prop) is False
+            ):
+                del value[key]
+                changed = True
+            elif _strip_optional_nulls(prop, value[key]):
+                changed = True
+    elif isinstance(value, list):
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for item in value:
+                if _strip_optional_nulls(items, item):
+                    changed = True
+        elif isinstance(items, list):
+            for item_schema, item in zip(items, value, strict=False):
+                if isinstance(item_schema, dict) and _strip_optional_nulls(item_schema, item):
+                    changed = True
+    return changed
+
+
+def _strip_mcp_input_nulls(schema: dict[str, Any], input_json: str) -> str:
+    try:
+        arguments = json.loads(input_json) if input_json else {}
+    except ValueError:
+        return input_json
+    if not isinstance(arguments, dict):
+        return input_json
+    return json.dumps(arguments) if _strip_optional_nulls(schema, arguments) else input_json
+
+
 class MCPUtil:
     """Set of utilities for interop between MCP and Agents SDK tools."""
 
@@ -674,12 +757,14 @@ class MCPUtil:
 
         policy = _get_tool_approval_policy(agent)
         schema = _copy_json_schema(tool_input_schema(tool))
+        original_schema = schema
         tool = tool.model_copy(deep=True)
         definition_digest = _tool_definition_digest(tool) if policy is not False else None
 
         tool_public_name = tool_name_override or tool.name
         static_meta = cls._extract_static_meta(tool)
         defaults = _DiscoveredToolMeta(static_meta) if static_meta is not None else None
+        strip_nulls_schema: dict[str, Any] | None = None
 
         async def invoke_func_impl(context: ToolContext[Any], input_json: str) -> ToolOutput:
             token = (
@@ -688,6 +773,8 @@ class MCPUtil:
                 else None
             )
             try:
+                if strip_nulls_schema is not None:
+                    input_json = _strip_mcp_input_nulls(strip_nulls_schema, input_json)
                 return await cls.invoke_mcp_tool(
                     server,
                     tool,
@@ -717,11 +804,14 @@ class MCPUtil:
             # non-strict. Convert a separate copy so the non-strict fallback keeps
             # the original schema intact.
             try:
+                prepared_schema = _copy_json_schema(schema)
+                _make_optional_properties_nullable(prepared_schema)
                 schema = ensure_strict_json_schema(
-                    _copy_json_schema(schema),
+                    prepared_schema,
                     _reject_open_objects=not input_schema_is_empty,
                 )
                 is_strict = True
+                strip_nulls_schema = original_schema
             except Exception as e:
                 if _debug.DONT_LOG_TOOL_DATA:
                     logger.info("Error converting MCP schema to strict mode")

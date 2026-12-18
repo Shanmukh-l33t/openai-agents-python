@@ -1965,6 +1965,161 @@ async def test_agent_convert_schemas_false():
 
 
 @pytest.mark.asyncio
+async def test_mcp_strict_optional_arguments_are_nullable_and_stripped():
+    """Optional MCP arguments stay omittable under strict conversion.
+
+    Strict schemas require every property, so an optional MCP property that does not
+    allow null is offered to the model as a nullable anyOf. A null chosen for such a
+    property is removed before the server sees the arguments, while a null chosen for
+    a property that already allows null is forwarded unchanged.
+    """
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "head": {"type": "integer", "minimum": 0, "description": "lines from start"},
+            "tail": {"type": "integer", "minimum": 0},
+            "encoding": {"type": ["string", "null"]},
+            "options": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer"},
+                    "note": {"type": "string"},
+                },
+                "required": ["note"],
+            },
+        },
+        "required": ["path"],
+    }
+    server = FakeMCPServer()
+    server.add_tool("read_text_file", schema)
+    function_tool = MCPUtil.to_function_tool(
+        server.tools[0], server, convert_schemas_to_strict=True
+    )
+
+    assert function_tool.strict_json_schema is True
+    strict = function_tool.params_json_schema
+    assert strict["required"] == ["path", "head", "tail", "encoding", "options"]
+    assert strict["properties"]["head"] == {
+        "description": "lines from start",
+        "anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+    }
+    assert strict["properties"]["encoding"] == {"type": ["string", "null"]}
+    assert strict["properties"]["options"]["anyOf"] == [
+        {
+            "type": "object",
+            "properties": {
+                "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                "note": {"type": "string"},
+            },
+            "required": ["limit", "note"],
+            "additionalProperties": False,
+        },
+        {"type": "null"},
+    ]
+
+    context = ToolContext(
+        context=None,
+        tool_name="read_text_file",
+        tool_call_id="test_call_strict_omitted",
+        tool_arguments="{}",
+    )
+    await function_tool.on_invoke_tool(
+        context,
+        json.dumps(
+            {"path": "a.txt", "head": None, "tail": None, "encoding": None, "options": None}
+        ),
+    )
+    prefix = "result_read_text_file_"
+    assert server.tool_results[-1].startswith(prefix)
+    assert json.loads(server.tool_results[-1][len(prefix) :]) == {
+        "path": "a.txt",
+        "encoding": None,
+    }
+
+    await function_tool.on_invoke_tool(
+        context,
+        json.dumps(
+            {
+                "path": "b.txt",
+                "head": 2,
+                "tail": None,
+                "encoding": "utf-8",
+                "options": {"limit": None, "note": "x"},
+            }
+        ),
+    )
+    assert json.loads(server.tool_results[-1][len(prefix) :]) == {
+        "path": "b.txt",
+        "head": 2,
+        "encoding": "utf-8",
+        "options": {"note": "x"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_mcp_strict_optional_arguments_ignore_typeless_properties():
+    """Optional properties inside anyOf branches and $ref targets stay mandatory."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "choice": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {"maybe": {"type": "integer"}},
+                        "required": [],
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "node": {"$ref": "#/$defs/Node", "description": "a node"},
+        },
+        "required": ["choice"],
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {"label": {"type": "string"}},
+                "required": [],
+            }
+        },
+    }
+    server = FakeMCPServer()
+    server.add_tool("typeless", schema)
+    function_tool = MCPUtil.to_function_tool(
+        server.tools[0], server, convert_schemas_to_strict=True
+    )
+
+    assert function_tool.strict_json_schema is True
+    strict = function_tool.params_json_schema
+    assert strict["required"] == ["choice", "node"]
+    assert strict["properties"]["choice"] == {
+        "anyOf": [
+            {
+                "type": "object",
+                "properties": {"maybe": {"type": "integer"}},
+                "required": ["maybe"],
+                "additionalProperties": False,
+            },
+            {"type": "null"},
+        ]
+    }
+    assert strict["properties"]["node"] == {
+        "description": "a node",
+        "type": "object",
+        "properties": {"label": {"type": "string"}},
+        "required": ["label"],
+        "additionalProperties": False,
+    }
+    assert strict["$defs"]["Node"] == {
+        "type": "object",
+        "properties": {"label": {"type": "string"}},
+        "required": ["label"],
+        "additionalProperties": False,
+    }
+
+
+@pytest.mark.asyncio
 async def test_mcp_fastmcp_behavior_verification():
     """Test that verifies the exact FastMCP _convert_to_content behavior we observed.
 
