@@ -81,6 +81,43 @@ def test_apply_diff_applies_stacked_anchors_from_the_tool_description() -> None:
     )
 
 
+def test_apply_diff_repeated_anchor_moves_to_the_next_match() -> None:
+    source = (
+        "def a():\n"
+        "    x = 1\n"
+        "\n"
+        "\n"
+        "def b():\n"
+        "    y = 1\n"
+        "\n"
+        "\n"
+        "def c():\n"
+        "    x = 1\n"
+        "\n"
+        "\n"
+        "def a():\n"
+        "    x = 1\n"
+    )
+    diff = "@@ def b():\n-    y = 1\n+    y = 2\n@@ def a():\n-    x = 1\n+    x = 2\n"
+
+    assert apply_diff(source, diff) == (
+        "def a():\n"
+        "    x = 1\n"
+        "\n"
+        "\n"
+        "def b():\n"
+        "    y = 2\n"
+        "\n"
+        "\n"
+        "def c():\n"
+        "    x = 1\n"
+        "\n"
+        "\n"
+        "def a():\n"
+        "    x = 2\n"
+    )
+
+
 def test_apply_diff_reuses_a_prior_parent_anchor_across_stacked_hunks() -> None:
     input_text = (
         "\n".join(

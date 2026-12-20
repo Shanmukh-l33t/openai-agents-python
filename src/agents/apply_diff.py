@@ -204,6 +204,18 @@ def _read_anchors(parser: ParserState) -> tuple[list[str], int]:
     return anchors, anchor_count
 
 
+def _is_inside_block(anchor: str, input_lines: list[str], cursor: int) -> bool:
+    """Whether the closest earlier copy of the anchor still encloses the cursor."""
+    start = cursor - 1 - input_lines[:cursor][::-1].index(anchor)
+    end = next((i for i in range(cursor, len(input_lines)) if input_lines[i].strip()), cursor)
+    indent = len(anchor) - len(anchor.lstrip())
+    return all(
+        len(line) - len(line.lstrip()) > indent
+        for line in input_lines[start + 1 : end + 1]
+        if line.strip()
+    )
+
+
 def _advance_cursor_to_anchor(
     anchor: str,
     input_lines: list[str],
@@ -218,7 +230,7 @@ def _advance_cursor_to_anchor(
     has_exact_match_before_cursor = not force_forward_search and any(
         line == anchor for line in input_lines[:cursor]
     )
-    if has_exact_match_before_cursor:
+    if has_exact_match_before_cursor and _is_inside_block(anchor, input_lines, cursor):
         found = True
     else:
         for i in range(cursor, len(input_lines)):
@@ -226,6 +238,7 @@ def _advance_cursor_to_anchor(
                 cursor = i + 1
                 found = True
                 break
+        found = found or has_exact_match_before_cursor
 
     if not found:
         has_trimmed_match_before_cursor = not force_forward_search and any(
