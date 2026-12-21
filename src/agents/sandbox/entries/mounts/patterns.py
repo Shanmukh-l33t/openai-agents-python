@@ -102,6 +102,23 @@ def _require_mount_config(
     return config
 
 
+def _reject_blobfuse_control_characters(field: str, value: str) -> None:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise MountConfigError(
+            message="blobfuse config values must not contain control characters",
+            context={"field": field},
+        )
+
+
+def _require_blobfuse_path_segment(field: str, value: str) -> None:
+    _reject_blobfuse_control_characters(field, value)
+    if value in {"", ".", ".."} or "/" in value or "\\" in value:
+        raise MountConfigError(
+            message="blobfuse account and container must be single path segments",
+            context={"field": field},
+        )
+
+
 async def _write_sensitive_config_file(
     session: BaseSandboxSession,
     path: Path,
@@ -229,6 +246,20 @@ class FuseMountPattern(MountPatternBase):
         account_key: str | None
 
         def to_text(self) -> str:
+            cache_dir = sandbox_path_str(self.cache_dir)
+            for field_name, value in (
+                ("account", self.account),
+                ("container", self.container),
+                ("endpoint", self.endpoint or ""),
+                ("cache_type", self.cache_type),
+                ("cache_dir", cache_dir),
+                ("log_type", self.log_type),
+                ("log_level", self.log_level),
+                ("identity_client_id", self.identity_client_id or ""),
+                ("account_key", self.account_key or ""),
+            ):
+                _reject_blobfuse_control_characters(field_name, value)
+
             lines: list[str] = []
             if self.allow_other:
                 lines.append("allow-other: true")
@@ -266,7 +297,7 @@ class FuseMountPattern(MountPatternBase):
                         "block_cache:",
                         f"  block-size-mb: {self.block_cache_block_size_mb}",
                         f"  mem-size-mb: {self.cache_size_mb}",
-                        f"  path: {sandbox_path_str(self.cache_dir)}",
+                        f"  path: {cache_dir}",
                         f"  disk-size-mb: {self.cache_size_mb}",
                         f"  disk-timeout-sec: {self.block_cache_disk_timeout_sec}",
                         "",
@@ -276,7 +307,7 @@ class FuseMountPattern(MountPatternBase):
                 lines.extend(
                     [
                         "file_cache:",
-                        f"  path: {sandbox_path_str(self.cache_dir)}",
+                        f"  path: {cache_dir}",
                         f"  timeout-sec: {self.file_cache_timeout_sec}",
                         f"  max-size-mb: {self.file_cache_max_size_mb}",
                         "",
@@ -322,6 +353,8 @@ class FuseMountPattern(MountPatternBase):
         fuse_config = _require_mount_config(config, FuseMountConfig)
         account = fuse_config.account
         container = fuse_config.container
+        _require_blobfuse_path_segment("account", account)
+        _require_blobfuse_path_segment("container", container)
 
         tool_check = await session.exec("command -v blobfuse2 >/dev/null 2>&1")
         if not tool_check.ok():
@@ -365,13 +398,6 @@ class FuseMountPattern(MountPatternBase):
                 },
             )
 
-        await session.mkdir(mount_path, parents=True)
-        await session.mkdir(cache_dir, parents=True)
-        await session.mkdir(config_dir, parents=True)
-        session.register_persist_workspace_skip_path(cache_dir)
-        session.register_persist_workspace_skip_path(config_dir)
-        command_config_path = session.normalize_path(config_path)
-
         endpoint = fuse_config.endpoint or f"https://{account}.blob.core.windows.net"
         cache_type = self.cache_type
         # Zero has no portable meaning across Blobfuse cache types, so the SDK intentionally uses
@@ -399,6 +425,14 @@ class FuseMountPattern(MountPatternBase):
             account_key=fuse_config.account_key,
         )
         config_payload = blobfuse_config.to_text().encode("utf-8")
+
+        await session.mkdir(mount_path, parents=True)
+        await session.mkdir(cache_dir, parents=True)
+        await session.mkdir(config_dir, parents=True)
+        session.register_persist_workspace_skip_path(cache_dir)
+        session.register_persist_workspace_skip_path(config_dir)
+        command_config_path = session.normalize_path(config_path)
+
         await _write_sensitive_config_file(session, config_path, config_payload)
 
         cmd: list[str] = ["blobfuse2", "mount"]

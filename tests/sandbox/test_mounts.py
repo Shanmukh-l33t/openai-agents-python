@@ -1489,3 +1489,135 @@ async def test_blobfuse_cache_path_must_be_outside_mount_path() -> None:
     }
     assert session.exec_calls == [["sh", "-lc", "command -v blobfuse2 >/dev/null 2>&1"]]
     assert session.write_calls == []
+
+
+def _blobfuse_config(**overrides: object) -> FuseMountPattern.BlobfuseConfig:
+    kwargs: dict[str, object] = {
+        "account": "acct",
+        "container": "container",
+        "endpoint": "https://acct.blob.core.windows.net",
+        "cache_type": "block_cache",
+        "cache_size_mb": 50_000,
+        "block_cache_block_size_mb": 16,
+        "block_cache_disk_timeout_sec": 3600,
+        "file_cache_timeout_sec": 120,
+        "file_cache_max_size_mb": 50_000,
+        "cache_dir": Path("/workspace/.sandbox-blobfuse-cache/acct/container"),
+        "allow_other": True,
+        "log_type": "syslog",
+        "log_level": "log_debug",
+        "entry_cache_timeout_sec": None,
+        "negative_entry_cache_timeout_sec": None,
+        "attr_cache_timeout_sec": None,
+        "identity_client_id": None,
+        "account_key": None,
+    }
+    kwargs.update(overrides)
+    return FuseMountPattern.BlobfuseConfig(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("endpoint", "https://acct.blob.core.windows.net\nlogging:\n  type: base"),
+        ("account", "acct\n  account-key: injected"),
+        ("container", "container\nlogging:\n  type: base"),
+        ("log_type", "syslog\nlogging:"),
+        ("log_level", "log_debug\n  level: injected"),
+        ("identity_client_id", "client\n  auth-type: key"),
+        ("account_key", "secret\n  account-key: injected"),
+        ("endpoint", "https://acct.blob.core.windows.net\r\nlogging:"),
+        ("container", "container\x00"),
+    ],
+)
+def test_blobfuse_config_rejects_yaml_newline_injection(field: str, value: str) -> None:
+    config = _blobfuse_config(**{field: value})
+
+    with pytest.raises(MountConfigError):
+        config.to_text()
+
+
+def test_blobfuse_config_allows_safe_values() -> None:
+    config = _blobfuse_config(
+        account="my-account",
+        container="my.container",
+        endpoint="https://my-account.blob.core.windows.net/",
+        log_type="syslog",
+        log_level="log_debug",
+        identity_client_id="11111111-2222-3333-4444-555555555555",
+        account_key="secret+/=",
+    )
+
+    text = config.to_text()
+
+    assert "  account-name: my-account\n" in text
+    assert "  container: my.container\n" in text
+    assert "  endpoint: https://my-account.blob.core.windows.net/\n" in text
+    assert "  account-key: secret+/=\n" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("account", "container"),
+    [
+        ("../../escape", "target"),
+        ("acct", "../../escape"),
+        ("..", "target"),
+        ("acct", ".."),
+        (".", "target"),
+        ("acct", "."),
+        ("", "target"),
+        ("acct", ""),
+        ("acct/sub", "target"),
+        ("acct", "target/sub"),
+        ("acct\\sub", "target"),
+        ("acct", "target\\sub"),
+        ("acct\n", "target"),
+        ("acct", "container\n"),
+        ("acct\x00", "target"),
+        ("acct", "container\x00"),
+    ],
+)
+async def test_blobfuse_apply_rejects_unsafe_path_segments(account: str, container: str) -> None:
+    session = _GeneratedConfigApplySession(session_id=uuid.uuid4())
+
+    with pytest.raises(MountConfigError):
+        await FuseMountPattern().apply(
+            session,
+            Path("/workspace/mnt"),
+            FuseMountConfig(
+                account=account,
+                container=container,
+                endpoint=None,
+                identity_client_id=None,
+                account_key=None,
+                mount_type="azure_blob_mount",
+                read_only=True,
+            ),
+        )
+
+    assert session.exec_calls == []
+    assert session.write_calls == []
+
+
+@pytest.mark.asyncio
+async def test_blobfuse_apply_rejects_yaml_newline_injection() -> None:
+    session = _GeneratedConfigApplySession(session_id=uuid.uuid4())
+
+    with pytest.raises(MountConfigError):
+        await FuseMountPattern().apply(
+            session,
+            Path("/workspace/mnt"),
+            FuseMountConfig(
+                account="acct",
+                container="container",
+                endpoint="https://acct.blob.core.windows.net\nlogging:\n  type: base",
+                identity_client_id=None,
+                account_key=None,
+                mount_type="azure_blob_mount",
+                read_only=True,
+            ),
+        )
+
+    assert session.write_calls == []
+    assert not any(call[0] == "mkdir" for call in session.exec_calls)
