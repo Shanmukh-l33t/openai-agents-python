@@ -14,7 +14,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from openai import APIConnectionError, BadRequestError, NotFoundError
-from openai.types.responses import ResponseFunctionToolCall
+from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage
 from openai.types.responses.response_function_tool_call import CallerDirect, CallerProgram
 from openai.types.responses.response_output_item import McpApprovalRequest
 from openai.types.responses.response_output_text import AnnotationFileCitation, ResponseOutputText
@@ -7967,3 +7967,51 @@ async def test_resume_server_tool_response_once(
         }[delivery]
     )
     assert saved["$schemaVersion"] == ("1.28" if delivery in {"accepted", "rewritten"} else "1.26")
+
+
+def _phase_message(text: str, phase: str, item_id: str) -> ResponseOutputMessage:
+    return ResponseOutputMessage(
+        id=item_id,
+        content=[ResponseOutputText(text=text, type="output_text", annotations=[])],
+        role="assistant",
+        status="completed",
+        type="message",
+        phase=phase,
+    )
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.asyncio
+async def test_final_output_falls_back_to_last_non_empty_assistant_message(streamed: bool) -> None:
+    model = ScriptedModel()
+    model.enqueue(
+        [
+            _phase_message("searching", "commentary", "m0"),
+            _phase_message("Do you mean the price or the size?", "commentary", "m1"),
+            _phase_message("", "final_answer", "m2"),
+        ]
+    )
+    result = await _run_agent_with_optional_streaming(
+        Agent(name="test", model=model),
+        input="Tell me about the red cup",
+        streamed=streamed,
+    )
+    assert result.final_output == "Do you mean the price or the size?"
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.asyncio
+async def test_final_output_stays_empty_when_no_assistant_message_has_text(streamed: bool) -> None:
+    model = ScriptedModel()
+    model.enqueue(
+        [
+            _phase_message("", "commentary", "m0"),
+            _phase_message("", "final_answer", "m1"),
+        ]
+    )
+    result = await _run_agent_with_optional_streaming(
+        Agent(name="test", model=model),
+        input="Tell me about the red cup",
+        streamed=streamed,
+    )
+    assert result.final_output == ""

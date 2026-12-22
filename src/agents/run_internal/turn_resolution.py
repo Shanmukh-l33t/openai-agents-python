@@ -1401,7 +1401,6 @@ async def execute_tools_and_side_effects(
         potential_final_output_text = (
             ItemHelpers.extract_text(message_items[-1].raw_item) if message_items else None
         )
-
         if not processed_response.has_tools_or_approvals_to_run():
             has_tool_activity_without_message = not message_items and bool(
                 processed_response.tools_used or skipped_raw_item_ids
@@ -1523,6 +1522,12 @@ async def execute_tools_and_side_effects(
                         tool_output_guardrail_results=tool_output_guardrail_results,
                     )
                 if output_schema is None or output_schema.is_plain_text():
+                    if potential_final_output_text is None:
+                        # A response can end with an empty message after an earlier answer.
+                        for item in reversed(message_items[:-1]):
+                            potential_final_output_text = ItemHelpers.extract_text(item.raw_item)
+                            if potential_final_output_text:
+                                break
                     return await execute_final_output_call(
                         public_agent=public_agent,
                         original_input=original_input,
